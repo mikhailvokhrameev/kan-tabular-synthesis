@@ -1,6 +1,4 @@
-"""CTGAN module.
-
-Тут архитектура отчасти поломана, нужно потом еще подумать че с этим делать"""
+"""CTGAN module."""
 
 import warnings
 
@@ -8,7 +6,7 @@ import numpy as np
 import pandas as pd
 import torch
 from torch import optim
-from torch.nn import BatchNorm1d, Dropout, Linear, Module, LeakyReLU, SiLU, Sequential, functional
+from torch.nn import BatchNorm1d, Dropout, Linear, Module, SiLU, LeakyReLU, Sequential, functional
 from tqdm import tqdm
 
 from ctgan.data_sampler import DataSampler
@@ -21,13 +19,12 @@ from kan import KANLinear
 from opacus import PrivacyEngine
 from torch.utils.data import DataLoader, TensorDataset
 
-
 # (!) Заменил линейные слои на KAN
 class Discriminator(Module):
     """Discriminator for the CTGAN."""
 
     def __init__(self, input_dim, discriminator_dim, pac=10):
-        super(Discriminator, self).__init__()
+        super().__init__()
         dim = input_dim * pac
         self.pac = pac
         self.pacdim = dim
@@ -38,8 +35,6 @@ class Discriminator(Module):
 
         seq += [Linear(dim, 1)]
         self.seq = Sequential(*seq)
-
-    
 
     def forward(self, input_):
         """Apply the Discriminator to the `input_`."""
@@ -167,28 +162,26 @@ class KAN_CTGAN(BaseSynthesizer):
             If this is False or CUDA is not available, CPU will be used.
             Defaults to ``True``.
     """
-    # (!) Добавил параметры для KAN, target_epsilon - желаемый уровень приватности, train_delta - вероятность утечки
+    # (!) Добавил параметры для KAN, target_epsilon - желаемый уровень приватности, train_delta - вероятность утечки, pac (packing) обязательно должен равняться 1 для opacus
     def __init__(
         self,
         
         grid_size_gen=5,
         spline_order_gen=3,
-        grid_size_desc=5,
-        spline_order_desc=3,
         target_epsilon = 10,
         
         embedding_dim=128,
         generator_dim=(256, 256),
         discriminator_dim=(256, 256),
-        generator_lr=2e-5,
+        generator_lr=1e-4,
         generator_decay=1e-5,
         discriminator_lr=2e-4,
         discriminator_decay=1e-5,
-        batch_size=500,
+        batch_size=200,
         discriminator_steps=1,
         log_frequency=True,
         verbose=False,
-        epochs=300,
+        epochs=2000,
         pac=1,
         enable_gpu=True,
         cuda=True
@@ -201,8 +194,6 @@ class KAN_CTGAN(BaseSynthesizer):
         
         self._grid_size_gen = grid_size_gen
         self._spline_order_gen = spline_order_gen
-        self._grid_size_desc = grid_size_desc
-        self._spline_order_desc = spline_order_desc
         self.target_epsilon = target_epsilon
         self.target_delta = 0
 
@@ -377,6 +368,13 @@ class KAN_CTGAN(BaseSynthesizer):
 
         train_data = self._transformer.transform(train_data)
 
+        real_dataset = TensorDataset(torch.from_numpy(train_data.astype('float32')))
+        real_loader = DataLoader(
+            real_dataset,
+            batch_size=self._batch_size,
+            shuffle=True,  # важно для Opacus — батчи должны быть одного размера
+        )
+
         self._data_sampler = DataSampler(
             train_data, self._transformer.output_info_list, self._log_frequency
         )
@@ -410,20 +408,16 @@ class KAN_CTGAN(BaseSynthesizer):
         
         # (!) Приватность данных
         self.privacy_engine = PrivacyEngine()
-
-        # (!) dummy_loader нужен только чтобы передать размер батча и размер всего датасета в Opacus
-        dummy_dataset = TensorDataset(torch.randn(len(train_data), 1))
-        dummy_loader = DataLoader(dummy_dataset, batch_size=self._batch_size)
         
         discriminator, optimizerD, _ = self.privacy_engine.make_private_with_epsilon(
             module=discriminator,
             optimizer=optimizerD,
-            data_loader=dummy_loader,
+            data_loader=real_loader,
             target_epsilon=self.target_epsilon,
             target_delta=self.target_delta,
             epochs=epochs,
-            poisson_sampling=False,
             max_grad_norm=1.0,    # (!) Порог обрезки градиентов
+            poisson_sampling=False
         )
         
         mean = torch.zeros(self._batch_size, self._embedding_dim, device=self._device)
@@ -477,7 +471,8 @@ class KAN_CTGAN(BaseSynthesizer):
 
                     y_fake = discriminator(fake_cat)
                     y_real = discriminator(real_cat)
-
+                    
+                    # (!) Заменил Loss func на бинарную кросс энтропию
                     loss_real = functional.binary_cross_entropy_with_logits(y_real, torch.ones_like(y_real))
                     loss_fake = functional.binary_cross_entropy_with_logits(y_fake, torch.zeros_like(y_fake))
                     loss_d = (loss_real + loss_fake) / 2
@@ -513,11 +508,7 @@ class KAN_CTGAN(BaseSynthesizer):
                 loss_g = functional.binary_cross_entropy_with_logits(y_fake, torch.ones_like(y_fake)) + cross_entropy
 
                 optimizerG.zero_grad(set_to_none=False)
-                if hasattr(discriminator, 'no_grad_samples'):
-                    with discriminator.no_grad_samples():
-                        loss_g.backward()
-                else:
-                    loss_g.backward()
+                loss_g.backward()
                 optimizerG.step()
 
             generator_loss = loss_g.detach().cpu().item()
