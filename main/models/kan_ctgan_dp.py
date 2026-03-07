@@ -15,7 +15,7 @@ from ctgan.errors import InvalidDataError
 from ctgan.synthesizers._utils import _format_score, _set_device, validate_and_set_device
 from ctgan.synthesizers.base import BaseSynthesizer, random_state
 
-from kan import KANLinear
+from models.kan import KANLinear
 from opacus import PrivacyEngine
 from torch.utils.data import DataLoader, TensorDataset
 
@@ -168,7 +168,7 @@ class KAN_CTGAN(BaseSynthesizer):
         
         grid_size_gen=5,
         spline_order_gen=3,
-        target_epsilon = 10,
+        target_epsilon = 5,
         
         embedding_dim=128,
         generator_dim=(256, 256),
@@ -177,11 +177,11 @@ class KAN_CTGAN(BaseSynthesizer):
         generator_decay=1e-5,
         discriminator_lr=2e-4,
         discriminator_decay=1e-5,
-        batch_size=200,
+        batch_size=512,
         discriminator_steps=1,
         log_frequency=True,
         verbose=False,
-        epochs=2000,
+        epochs=500,
         pac=1,
         enable_gpu=True,
         cuda=True
@@ -373,6 +373,7 @@ class KAN_CTGAN(BaseSynthesizer):
             real_dataset,
             batch_size=self._batch_size,
             shuffle=True,  # важно для Opacus — батчи должны быть одного размера
+            pin_memory=True,
         )
 
         self._data_sampler = DataSampler(
@@ -533,6 +534,10 @@ class KAN_CTGAN(BaseSynthesizer):
                         dis=_format_score(discriminator_loss),
                     )
                 )
+        self.actual_epsilon = self.privacy_engine.get_epsilon(self.target_delta)
+        if self._verbose:
+            print(f"\nРеальный epsilon: {self.actual_epsilon:.4f} (target: {self.target_epsilon})")
+            print(f"Delta: {self.target_delta:.6f}")
 
     @random_state
     def sample(self, n, condition_column=None, condition_value=None):
